@@ -54,9 +54,10 @@ up correctly instead of capturing only the first.
 one-point-two-five. `1,234.56` and `1.234,56` both work. Percentage rates like
 `CGST 2.5%` aren't mistaken for amounts.
 
-**Shared amounts are whole numbers that still add up.** Per-person totals are
-rounded to whole units using largest-remainder rounding, so the split always sums
-to exactly the bill total — no lingering one-rupee discrepancy.
+**Shared amounts use the currency's minor unit and still add up.** Per-person
+totals are rounded to paise, cents, or yen using largest-remainder rounding, so
+the split always sums to exactly the bill total — and the share card matches
+the amounts on screen.
 
 ## Reading the bill
 
