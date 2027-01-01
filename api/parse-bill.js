@@ -15,6 +15,8 @@ export default async function handler(request) {
     GEMINI_MODEL: process.env.GEMINI_MODEL,
     GEMINI_TIMEOUT_MS: process.env.GEMINI_TIMEOUT_MS,
     GEMINI_BUDGET_MS: process.env.GEMINI_BUDGET_MS,
+    GROQ_API_KEY: process.env.GROQ_API_KEY,
+    GROQ_MODEL: process.env.GROQ_MODEL,
     ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
     // Optional — rate limiting is skipped entirely when these are absent.
     UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,

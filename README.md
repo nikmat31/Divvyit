@@ -65,7 +65,10 @@ Two engines, and it picks the best available automatically.
 **AI vision** — the image goes to a small server-side function that calls Google
 Gemini and returns structured line items. This handles the hard cases: crumpled
 thermal receipts, angled photos, faded print, poor lighting. It also reads the
-restaurant name and the printed total off the bill.
+restaurant name and the printed total off the bill. If `GROQ_API_KEY` is set and
+the first Gemini model fails or every Gemini model is cooling, the same function
+tries Groq's vision model once before walking the rest of the Gemini chain.
+Without that key, scanning behaves exactly as it does with Gemini alone.
 
 **On-device OCR** — Tesseract.js running entirely in your browser, used
 automatically whenever the AI service is unavailable or busy. Before recognition,
@@ -128,6 +131,8 @@ Then set the environment variable:
 | `GEMINI_MODEL` | no | Comma-separated chain, tried in order. Defaults to `gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemini-flash-lite-latest, gemini-2.5-flash-lite, gemini-3.5-flash, gemini-3.6-flash, gemini-flash-latest`. Prefer leaving this unset — a single pinned model has no fallback when the provider is overloaded. Check `GET /api/parse-bill?models` before changing it. |
 | `GEMINI_TIMEOUT_MS` | no | Cap on one attempt. Default 5000. A model that stalls is handed off to the next one rather than retried. |
 | `GEMINI_BUDGET_MS` | no | Cap on the whole request, retries included. Default 20000 — keep it under your host's function limit. |
+| `GROQ_API_KEY` | no | Optional cross-provider backup. Free key from [Groq Console](https://console.groq.com/keys). Used only after the first Gemini model fails, or first when every Gemini model is cooling. Leave unset to keep Gemini-only scanning. |
+| `GROQ_MODEL` | no | Groq vision model. Defaults to `qwen/qwen3.8-27b`. |
 | `ALLOWED_ORIGINS` | no | Comma-separated extra origins permitted to call the proxy. Same-origin always works. |
 | `UPSTASH_REDIS_REST_URL` | no | Enables rate limiting. Free database at [upstash.com](https://upstash.com). |
 | `UPSTASH_REDIS_REST_TOKEN` | no | Paired with the URL above. Without both, rate limiting is skipped entirely. |
@@ -190,7 +195,8 @@ the icon and the domain.
 | `site/landing.js` | The four-step demo and the fair-share chart |
 | `site/landing.css` | Landing styling |
 | **Server** | |
-| `api/_bill-core.js` | Gemini call, prompt, response validation |
+| `api/_bill-core.js` | Gemini call, prompt, response validation, Groq fallback |
+| `api/_groq.js` | Groq vision call used only when `GROQ_API_KEY` is set |
 | `api/_ratelimit.js` | Optional per-IP and daily limits via Upstash |
 | `api/parse-bill.js` | Vercel endpoint |
 | `functions/api/parse-bill.js` | Cloudflare Pages endpoint |

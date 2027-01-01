@@ -6,6 +6,7 @@
 
 import { checkRateLimit } from "./_ratelimit.js";
 import { coolingModels, cooldownFor, updateCooldowns } from "./_cooldown.js";
+import { callGroq, groqCooldownId, groqModelId } from "./_groq.js";
 
 // Models are tried in order until one answers. A single model is a single point
 // of failure: the provider answers "this model is currently experiencing high
@@ -417,7 +418,13 @@ export async function handleParseBill(request, env) {
   // Models another scan just found overloaded, capped or retired go to the
   // back, so only the scan that discovered the problem pays for it.
   const configuredChain = modelChain(env);
-  const cooling = await coolingModels(env, configuredChain);
+  const groqModel = groqModelId(env);
+  const groqId = groqCooldownId(groqModel);
+  const groqEnabled = Boolean(env.GROQ_API_KEY);
+  const cooling = await coolingModels(
+    env,
+    groqEnabled ? [...configuredChain, groqId] : configuredChain,
+  );
   const chain = [
     ...configuredChain.filter((m) => !cooling.has(m)),
     ...configuredChain.filter((m) => cooling.has(m)),
@@ -444,7 +451,7 @@ export async function handleParseBill(request, env) {
   let attempts = 0;
   let lastStatus = 502;
   let lastDetail = "Couldn't reach the model provider.";
-  let lastModel = chain[0];
+  let lastModel = chain[0] ? `gemini:${chain[0]}` : "";
   let sawOverload = false;
   let sawDailyCap = false;
   // One entry per upstream call. Without it a failure only shows its final
@@ -452,6 +459,64 @@ export async function handleParseBill(request, env) {
   const trace = [];
   const traceHeader = () =>
     trace.map((t) => `${t.model}:${t.status}:${t.ms}ms`).join(", ");
+  const geminiLabel = (model) => `gemini:${model}`;
+
+  // Groq's free plan is about 100 vision scans a day, and each image is about
+  // 2,048 tokens. Calling it on every scan would burn that cap. Calling it only
+  // after the whole Gemini chain fails would spend the request budget on a
+  // Google slowdown first. So Groq is tried once, after the first Gemini model
+  // that was actually attempted fails, and before the rest of the Gemini chain.
+  // If every Gemini model is already cooling, Groq goes first. A missing
+  // GROQ_API_KEY skips all of this and leaves the Gemini path unchanged.
+  let groqTried = false;
+  const tryGroq = async () => {
+    if (!groqEnabled || groqTried) return null;
+    groqTried = true;
+    if (cooling.has(groqId)) return null;
+    const left = deadline - Date.now();
+    if (left < MIN_ATTEMPT_MS) return null;
+
+    attempts++;
+    lastModel = groqId;
+    const startedAt = Date.now();
+    const attempt = await callGroq({
+      apiKey: env.GROQ_API_KEY,
+      model: groqModel,
+      prompt: PROMPT,
+      imageBase64,
+      mimeType,
+      timeoutMs: Math.min(attemptCap, left),
+    });
+
+    if (attempt.ok) {
+      const result = clean(attempt.parsed);
+      const res = result.items.length
+        ? json(result, 200, origin)
+        : json({ error: "No line items were readable in that image.", ...result }, 422, origin);
+      trace.push({ model: groqId, status: result.items.length ? 200 : 422, ms: Date.now() - startedAt });
+      res.headers.set("x-ai-model", groqId);
+      res.headers.set("x-ai-attempts", String(attempts));
+      res.headers.set("x-ai-trace", traceHeader());
+      if (cooling.has(groqId)) recovered.push(groqId);
+      return finish(res);
+    }
+
+    trace.push({
+      model: groqId,
+      status: attempt.status,
+      ms: Date.now() - startedAt,
+      detail: String(attempt.detail).slice(0, 240),
+    });
+    lastStatus = attempt.status;
+    lastDetail = attempt.detail;
+    if (attempt.status === 429 && /per ?day|daily/i.test(attempt.detail)) sawDailyCap = true;
+    if (/high demand|overload|unavailable/i.test(attempt.detail) || attempt.status === 503) {
+      sawOverload = true;
+    }
+    const cool = cooldownFor(attempt.status, attempt.detail);
+    if (cool) pendingCooldowns.push({ model: groqId, ...cool });
+    return null;
+  };
 
   // The client shows this text and falls back to on-device OCR either way, so
   // it should say what went wrong and whether trying again is worth it.
@@ -489,6 +554,14 @@ export async function handleParseBill(request, env) {
     return finish(res);
   };
 
+  const geminiAllCooling =
+    configuredChain.length > 0 && configuredChain.every((m) => cooling.has(m));
+  if (geminiAllCooling) {
+    const groqRes = await tryGroq();
+    if (groqRes) return groqRes;
+  }
+
+  let geminiModelsFinished = 0;
   for (const model of chain) {
     let tries = 0;
     while (tries < ATTEMPTS_PER_MODEL) {
@@ -497,7 +570,7 @@ export async function handleParseBill(request, env) {
 
       tries++;
       attempts++;
-      lastModel = model;
+      lastModel = geminiLabel(model);
 
       const startedAt = Date.now();
       const attempt = await callModel({
@@ -512,8 +585,8 @@ export async function handleParseBill(request, env) {
         const res = result.items.length
           ? json(result, 200, origin)
           : json({ error: "No line items were readable in that image.", ...result }, 422, origin);
-        trace.push({ model, status: 200, ms: Date.now() - startedAt });
-        res.headers.set("x-ai-model", model);
+        trace.push({ model: geminiLabel(model), status: 200, ms: Date.now() - startedAt });
+        res.headers.set("x-ai-model", geminiLabel(model));
         res.headers.set("x-ai-attempts", String(attempts));
         res.headers.set("x-ai-trace", traceHeader());
         if (cooling.has(model)) recovered.push(model);
@@ -521,7 +594,7 @@ export async function handleParseBill(request, env) {
       }
 
       trace.push({
-        model,
+        model: geminiLabel(model),
         status: attempt.status,
         ms: Date.now() - startedAt,
         // Provider messages name the model and the reason, never the key.
@@ -555,6 +628,11 @@ export async function handleParseBill(request, env) {
     // Reaching here means this model was given up on — say so for the next scan.
     const cool = cooldownFor(lastStatus, lastDetail);
     if (cool) pendingCooldowns.push({ model, ...cool });
+    geminiModelsFinished++;
+    if (geminiModelsFinished === 1 && !geminiAllCooling) {
+      const groqRes = await tryGroq();
+      if (groqRes) return groqRes;
+    }
   }
 
   return failure();
