@@ -1,6 +1,7 @@
 import { parseReceipt } from "./parser.js";
 import { computeTotals } from "./split.js";
 import { parseBillWithAI, AIError } from "./ai.js";
+import { inspectPhotoQuality } from "./quality.js";
 
 const STORAGE_KEY = "divvy.v1";
 const PALETTE = [
@@ -36,6 +37,8 @@ function blankState(currency = "₹") {
 let state = migrate(load()) || blankState();
 
 let ocr = { running: false, progress: 0, status: "", mode: "ocr" };
+// Set while a likely-bad photo is waiting for Retake / Use anyway.
+let qualityAsk = null;
 
 /* ---------- guided flow ----------
    1 People  ->  2 Bill  ->  3 Split
@@ -241,11 +244,25 @@ function goManualEntry() {
   goStep(3);
 }
 
+function askQuality(quality) {
+  return new Promise((resolve) => {
+    qualityAsk = { message: quality.message, resolve };
+    ocr = { running: false, progress: 0, status: "", manual: false };
+    render();
+  });
+}
+
+function finishQualityAsk(choice) {
+  const pending = qualityAsk;
+  qualityAsk = null;
+  pending?.resolve(choice);
+}
+
 /* ---------- scan / import ---------- */
 async function handleFiles(fileList) {
   const files = Array.from(fileList || []).filter(Boolean);
   if (!files.length) return;
-  if (ocr.running) return; // one scan at a time
+  if (ocr.running || qualityAsk) return; // one scan at a time
 
   let imported = 0;
   let failure = null;
@@ -253,6 +270,22 @@ async function handleFiles(fileList) {
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const label = files.length > 1 ? ` (${i + 1}/${files.length})` : "";
+
+    // Local check only. A decode failure is left for the scan path to explain.
+    try {
+      const quality = await inspectPhotoQuality(file);
+      if (!quality.ok) {
+        const choice = await askQuality(quality);
+        if (choice === "retake") {
+          render();
+          document.getElementById("file-input")?.click();
+          return;
+        }
+      }
+    } catch {
+      /* the scan itself will show a decode error if the photo cannot be read */
+    }
+
     ocr = { running: true, progress: 0, status: `Reading image…${label}`, manual: false };
     render();
 
@@ -1015,6 +1048,20 @@ function updateOcrUI() {
           </div>
         </div>
       </div>`;
+  } else if (qualityAsk) {
+    if (actions) actions.style.display = "none";
+    area.innerHTML = `
+      <div class="quality-note" role="status">
+        <p>${esc(qualityAsk.message)}</p>
+        <div class="quality-actions">
+          <button class="primary" id="btn-quality-retake">Retake</button>
+          <button id="btn-quality-anyway">Use anyway</button>
+        </div>
+      </div>`;
+    const retake = document.getElementById("btn-quality-retake");
+    const anyway = document.getElementById("btn-quality-anyway");
+    if (retake) retake.onclick = () => finishQualityAsk("retake");
+    if (anyway) anyway.onclick = () => finishQualityAsk("use");
   } else {
     if (actions) actions.style.display = "";
     area.innerHTML = ocr.status

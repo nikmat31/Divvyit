@@ -52,6 +52,22 @@ async function loadDrawable(file) {
   }
 }
 
+/** Decode a photo to a canvas for local checks. Caller does not own a bitmap. */
+export async function decodeImageFile(file) {
+  const drawable = await loadDrawable(file);
+  try {
+    const canvas = toCanvas(drawable);
+    return {
+      canvas,
+      width: canvas.width,
+      height: canvas.height,
+      cleanup: () => {},
+    };
+  } finally {
+    drawable.cleanup?.();
+  }
+}
+
 function friendlyDecodeError(file) {
   if (isPdf(file)) {
     return new Error(
