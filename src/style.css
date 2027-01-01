@@ -9,7 +9,7 @@
   --panel-3: #eceff5;
   --text: #0f1420;
   --text-2: #3d4657;
-  --muted: #6b7488;
+  --muted: #4f586b;
   --border: #e5e8f0;
   --border-2: #d8dde8;
 
@@ -325,9 +325,27 @@ header.app select {
   background: var(--brand);
   color: var(--brand-ink);
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 @media (max-width: 400px) {
+  .stepbar button {
+    min-height: 44px;
+  }
   .stepbar button:not(.active) .lbl {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
   }
 }
 
@@ -655,7 +673,8 @@ header.app select {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 11px;
+  padding: 8px 12px;
+  min-height: 36px;
   border-radius: 999px;
   font-size: 12.5px;
   font-weight: 600;
@@ -688,8 +707,8 @@ header.app select {
   border: none;
   background: color-mix(in srgb, currentColor 16%, transparent);
   color: inherit;
-  width: 21px;
-  height: 21px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border-radius: 7px;
   font-size: 15px;
@@ -1041,7 +1060,7 @@ body.dropping::after {
   --paper-line: #d9d1bf;
   --paper-ink: #1a1712;
   --paper-ink-2: #4a443a;
-  --paper-muted: #8b8271;
+  --paper-muted: #5c564c;
   --table-1: #e9e0d1;
   --table-2: #ded3c1;
   --table-glow: #f3ece0;
