@@ -1,6 +1,6 @@
 // Provider call + validation for bill parsing. Pure Web-standard code (fetch,
 // Request, Response) so the same file runs on Cloudflare Pages Functions,
-// Netlify Functions, Vercel Edge, Deno Deploy, etc.
+// Netlify Functions, Vercel Node.js, Deno Deploy, etc.
 //
 // The API key NEVER reaches the browser — it lives in the platform's env vars.
 
@@ -42,17 +42,17 @@ const DEFAULT_MODEL_CHAIN = [
 // limit even after retries. Healthy lite answers on 2027-01-01 were ~0.9–1.1s.
 // Stalls still run until the abort, so 5s cuts a stall sooner than 7s while
 // leaving room for a dense bill. 20s fits three stalls and a fourth try, and
-// stays under the Edge runtime's 25s time-to-first-byte limit.
+// stays under a 30s Node function maxDuration, with room for the response.
 const DEFAULT_ATTEMPT_MS = 5000;
 const DEFAULT_BUDGET_MS = 20000;
 const ATTEMPTS_PER_MODEL = 2;
 const MIN_ATTEMPT_MS = 2500; // no point starting an attempt we can't finish
 
-// Vercel Edge rejects bodies over 4.5 MB with a plain-text 413 before this
-// handler runs. Cap the decoded image so the base64 JSON body stays under that
-// limit and we can still answer with JSON.
-const MAX_BODY_BYTES = 4_200_000;
-const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+// Vercel rejects bodies over 4.5 MB with a plain-text 413 before this handler
+// runs. Cap the JSON body below that so we can still answer with JSON, and cap
+// the decoded image so a normal scan never approaches the platform limit.
+export const MAX_BODY_BYTES = 4_200_000;
+const MAX_IMAGE_BYTES = Math.floor(2.5 * 1024 * 1024);
 const ALLOWED_MIME = /^image\/(jpeg|png|webp|heic|heif)$/i;
 
 // Gemini structured-output schema. Forcing a schema is what stops the model
@@ -157,9 +157,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Read a JSON body without letting an oversized upload crash the function.
- * A ~4.25 MB body previously died with a plain-text 500 because the runtime
- * failed while buffering it. Reject on Content-Length first, then read with a
- * hard cap and turn any read failure into the same JSON 413.
+ * Reject on Content-Length when the platform forwards it, then read with a
+ * hard cap so a chunked upload cannot grow without bound. Any read failure
+ * becomes the same JSON 413.
  */
 export async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
   const tooLarge = {

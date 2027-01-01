@@ -23,6 +23,9 @@ export class AIError extends Error {
 }
 
 const TIMEOUT_MS = 45000;
+// Keep the JSON body under the server's 4.2 MB cap, with margin so a scan
+// never rides the platform's 4.5 MB request limit.
+const MAX_JSON_BODY_BYTES = 3_600_000;
 
 /**
  * @returns {{ items: {name,qty,price}[], charges: object, printedTotal: number,
@@ -32,6 +35,14 @@ const TIMEOUT_MS = 45000;
 export async function parseBillWithAI(file, { onStatus } = {}) {
   onStatus?.("Preparing image…");
   const { base64, mimeType } = await prepareForUpload(file);
+
+  const payload = JSON.stringify({ imageBase64: base64, mimeType });
+  if (payload.length > MAX_JSON_BODY_BYTES) {
+    throw new AIError("That photo is too large to scan.", {
+      status: 413,
+      tooLarge: true,
+    });
+  }
 
   onStatus?.("Reading the bill with AI…");
   const controller = new AbortController();
@@ -46,7 +57,7 @@ export async function parseBillWithAI(file, { onStatus } = {}) {
     res = await fetch(endpoint(), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ imageBase64: base64, mimeType }),
+      body: payload,
       signal: controller.signal,
     });
   } catch (e) {
