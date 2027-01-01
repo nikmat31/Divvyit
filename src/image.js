@@ -330,12 +330,25 @@ export async function prepareForUpload(file, opts = {}) {
 
   let blob = await new Promise((res) => out.toBlob(res, "image/jpeg", 0.85));
   if (!blob) throw new Error("Couldn't prepare the image for upload.");
-  // Keep the eventual base64 JSON body under Vercel's 4.5 MB Edge limit.
-  if (blob.size > 3 * 1024 * 1024) {
-    blob = await new Promise((res) => out.toBlob(res, "image/jpeg", 0.7));
+  // Stay well under the API's JSON body cap. 2.5 MB of JPEG is about 3.4 MB
+  // once base64-encoded, which leaves room below the 4.2 MB server limit.
+  const maxUploadBytes = Math.floor(2.5 * 1024 * 1024);
+  if (blob.size > maxUploadBytes) {
+    blob = await new Promise((res) => out.toBlob(res, "image/jpeg", 0.72));
   }
-  if (!blob || blob.size > 3 * 1024 * 1024) {
-    throw new Error("That photo is too large to scan. Try a smaller screenshot.");
+  if (blob && blob.size > maxUploadBytes) {
+    const shrink = Math.sqrt(maxUploadBytes / blob.size);
+    const smaller = makeCanvas(out.width * shrink, out.height * shrink);
+    const sx = ctxOf(smaller);
+    sx.imageSmoothingEnabled = true;
+    sx.imageSmoothingQuality = "high";
+    sx.fillStyle = "#ffffff";
+    sx.fillRect(0, 0, smaller.width, smaller.height);
+    sx.drawImage(out, 0, 0, smaller.width, smaller.height);
+    blob = await new Promise((res) => smaller.toBlob(res, "image/jpeg", 0.72));
+  }
+  if (!blob || blob.size > maxUploadBytes) {
+    throw new Error("That photo is too large to scan. Add the dishes manually instead.");
   }
   const base64 = await new Promise((res, rej) => {
     const fr = new FileReader();
