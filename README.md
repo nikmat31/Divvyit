@@ -172,6 +172,11 @@ above provide it.
 > proxy has input validation but no access control, and anyone who finds the
 > endpoint can spend your provider quota.
 
+A free Upstash database can be archived after a stretch of inactivity. On
+Vercel, `vercel.json` schedules a daily `GET /api/keepalive` that runs Redis
+`PING`. The endpoint returns only whether Redis answered. Set `CRON_SECRET` if
+you want that URL to reject callers other than Vercel Cron.
+
 ## How it's built
 
 Vanilla JavaScript, no framework, no build tooling. The logic that matters lives

@@ -27,5 +27,11 @@
       "destination": "https://www.divvyit.online/:path*",
       "permanent": true
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/keepalive",
+      "schedule": "0 8 * * *"
+    }
   ]
 }
