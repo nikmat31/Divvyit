@@ -61,8 +61,6 @@ the amounts on screen.
 
 ## Reading the bill
 
-Two engines, and it picks the best available automatically.
-
 **AI vision** — the image goes to a small server-side function that calls Google
 Gemini and returns structured line items. This handles the hard cases: crumpled
 thermal receipts, angled photos, faded print, poor lighting. It also reads the
@@ -71,15 +69,11 @@ the first Gemini model fails or every Gemini model is cooling, the same function
 tries Groq's vision model once before walking the rest of the Gemini chain.
 Without that key, scanning behaves exactly as it does with Gemini alone.
 
-**On-device OCR** — Tesseract.js running entirely in your browser, used
-automatically whenever the AI service is unavailable or busy. Before recognition,
-each image is oriented from its EXIF data, **auto-cropped to the receipt** (so the
-table underneath isn't read as text), rescaled so characters land in a legible
-range, inverted if it's a dark-mode screenshot, and passed through an adaptive
-local threshold that copes with uneven lighting. If the first pass finds nothing, it
-retries with different settings and orientations.
+If AI reading fails, times out, or is rate limited, Divvy says so and offers a
+button that opens manual dish entry. People and dishes already entered are kept.
+Pasting bill text is a separate, explicit action and does not use a scan engine.
 
-Between them: **JPEG, PNG, WebP, GIF, BMP, AVIF, HEIC/HEIF**. Drag an image in, paste
+Photos: **JPEG, PNG, WebP, GIF, BMP, AVIF, HEIC/HEIF**. Drag an image in, paste
 one with ⌘V, or pick several at once. Non-Latin dish names (Devanagari, Tamil, CJK)
 are preserved.
 
@@ -90,10 +84,10 @@ are preserved.
 
 - Your bills, people and splits are stored **only in your browser** (`localStorage`).
   There's no account, no database and no server-side copy of a split.
-- On the **OCR** path, the image never leaves your device.
-- On the **AI** path, the image is sent to Google's Gemini API to be read, and is
-  not retained by Divvy. If you'd rather nothing left your device, self-host
-  without the AI function — the app works fully on OCR alone.
+- On the **AI** path, the image is sent to the bill-reading API (Google Gemini,
+  and Groq when that backup is configured) and is not retained by Divvy.
+- If you would rather not upload a photo, paste the bill text or add dishes
+  manually. Those paths never send an image.
 - The hosted site at divvyit.online runs **Vercel Web Analytics**, which counts
   page views without cookies and without profiling individuals. It sees no bill
   contents. Self-hosted copies have none of this unless you add it.
@@ -112,7 +106,7 @@ python3 -m http.server 8777
 The landing page is at `http://localhost:8777` and the app itself at
 `http://localhost:8777/app`. It must be served over HTTP — opening `index.html`
 via `file://` won't work, because browsers block module loading there. The AI
-function doesn't run locally, so scans fall back to on-device OCR.
+function doesn't run locally, so a scan shows the manual-entry message.
 
 Parser and split maths have a small Node test suite (no extra packages):
 
@@ -150,8 +144,7 @@ Rate limiting is checked after input validation but before the billable model
 call, so rejected requests cost nothing. If Redis is unreachable it fails open —
 a metering outage shouldn't take the product down. After repeated Redis
 failures the proxy backs off for a minute so a dead database cannot add its
-timeout to every scan. Limited clients get a 429 and the app quietly falls
-back to on-device OCR.
+timeout to every scan. Limited clients get a 429 and the app asks the user to add dishes manually.
 
 Every response carries `x-ai-model`, `x-ai-attempts` and `x-ai-trace` — one
 `model:status:ms` entry per upstream call — so a single `curl -i` against
@@ -194,8 +187,8 @@ the icon and the domain.
 | `src/main.js` | UI rendering, state, share card |
 | `src/split.js` | The splitting maths — pure functions |
 | `src/parser.js` | Text → line items and charges — pure functions |
-| `src/ocr.js` | Image decode, auto-crop, preprocessing, Tesseract |
-| `src/ai.js` | AI client, with automatic fallback to OCR |
+| `src/image.js` | Image decode, auto-crop, and resize before AI upload |
+| `src/ai.js` | AI client; failures hand off to manual dish entry |
 | `src/style.css` | App styling, light and dark |
 | **Landing** | |
 | `index.html` | Landing page |
@@ -211,7 +204,7 @@ the icon and the domain.
 Files under `api/` beginning with `_` are shared modules, not routes — Vercel
 ignores them when mapping endpoints.
 
-Tesseract.js loads from a CDN on first scan. Everything else is local. Installable
+Everything the app needs is local except the AI scan request. Installable
 to a phone home screen via the web manifest, and themed for light and dark.
 
 ## Limitations
@@ -221,7 +214,6 @@ to a phone home screen via the web manifest, and themed for light and dark.
   check the numbers on a bad scan.
 - **PDFs aren't read directly.** Screenshot the itemised section, or paste the text.
 - **One bill at a time.** There's no saved history yet.
-- **No offline support yet** — the first OCR scan fetches the engine.
 
 ## Licence
 

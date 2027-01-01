@@ -1,7 +1,6 @@
 import { parseReceipt } from "./parser.js";
 import { computeTotals } from "./split.js";
-import { runOCR } from "./ocr.js";
-import { parseBillWithAI, AIUnavailable } from "./ai.js";
+import { parseBillWithAI, AIError } from "./ai.js";
 
 const STORAGE_KEY = "divvy.v1";
 const PALETTE = [
@@ -227,25 +226,36 @@ function clearAll() {
   goStep(1); // start over means going back to the beginning, not sitting on an empty step
 }
 
-/* ---------- OCR / import ---------- */
+function scanFailureMessage(err) {
+  if (err?.tooLarge || /too large/i.test(err?.message || "")) {
+    return "That photo is too large to scan. Add the dishes manually instead.";
+  }
+  if (err?.rateLimited || err?.status === 429) {
+    return "AI reading is busy right now. Try again later, or add the dishes manually.";
+  }
+  return "AI reading isn't available right now. Add the dishes manually instead.";
+}
+
+function goManualEntry() {
+  if (!state.items.length) addItem();
+  goStep(3);
+}
+
+/* ---------- scan / import ---------- */
 async function handleFiles(fileList) {
   const files = Array.from(fileList || []).filter(Boolean);
   if (!files.length) return;
   if (ocr.running) return; // one scan at a time
 
   let imported = 0;
-  let lastText = "";
-  let lastError = "";
+  let failure = null;
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const label = files.length > 1 ? ` (${i + 1}/${files.length})` : "";
-    ocr = { running: true, progress: 0, status: `Reading image…${label}`, mode: "ai" };
+    ocr = { running: true, progress: 0, status: `Reading image…${label}`, manual: false };
     render();
 
-    // Try the AI proxy first — far more accurate on real photos. If it isn't
-    // deployed or is unreachable we fall through to on-device OCR silently.
-    let usedAI = false;
     try {
       const ai = await parseBillWithAI(file, {
         onStatus: (msg) => {
@@ -270,13 +280,11 @@ async function handleFiles(fileList) {
           currencySymbol: ai.currencySymbol,
         },
       });
-      // Only count it once the import actually succeeded, otherwise a throw
-      // here would report "Added N items" with nothing added.
-      usedAI = true;
       imported += ai.items.length;
       ocr = {
         running: false,
         progress: 100,
+        manual: false,
         status:
           ai.confidence === "low"
             ? "Read with AI, but parts of the bill were unclear — please check every amount."
@@ -284,41 +292,10 @@ async function handleFiles(fileList) {
       };
       render();
     } catch (e) {
-      if (!(e instanceof AIUnavailable)) {
-        // A real AI failure (bad image, rate limit). Record it, still try OCR.
-        lastError = e?.message || String(e);
-        console.warn("AI parse failed, falling back to on-device OCR:", e);
-      }
-    }
-    if (usedAI) continue;
-
-    // AI unavailable — fall back to on-device OCR and relabel the animation.
-    ocr = { running: true, progress: 0, status: `Reading image…${label}`, mode: "ocr" };
-    updateOcrUI();
-
-    try {
-      const text = await runOCR(file, {
-        evaluate: (t) => parseReceipt(t).items.length,
-        onStatus: (msg) => {
-          ocr.status = msg + label;
-          updateOcrUI();
-        },
-        onProgress: (p) => {
-          ocr.progress = p;
-          ocr.status = `Recognising text… ${p}%${label}`;
-          updateOcrUI();
-        },
-      });
-      lastText = text;
-      const parsed = parseReceipt(text);
-      if (parsed.items.length) {
-        imported += parsed.items.length;
-        ocr = { running: false, progress: 100, status: "" };
-        prepareImport();
-        importParsed(parsed);
-      }
-    } catch (e) {
-      lastError = e?.message || String(e);
+      failure = e instanceof AIError || /too large/i.test(e?.message || "")
+        ? e
+        : new AIError(e?.message || "AI reading isn't available right now.");
+      console.warn("AI parse failed:", e);
     }
   }
 
@@ -326,30 +303,20 @@ async function handleFiles(fileList) {
     ocr = {
       running: false,
       progress: 100,
+      manual: false,
       status: `Added ${imported} item${imported > 1 ? "s" : ""} — check the amounts.`,
-      mode: ocr.mode,
     };
-    // Parsing done: move the user straight on to tagging.
     goStep(3);
     return;
   }
 
-  // Nothing usable: surface the raw text so it can be fixed by hand.
   ocr = {
     running: false,
     progress: 0,
-    status:
-      lastError ||
-      "Couldn't find line items automatically. The raw text is below — edit it and press Parse text, or add dishes manually.",
+    manual: true,
+    status: scanFailureMessage(failure),
   };
   render();
-  if (lastText) {
-    const box = document.getElementById("paste-box");
-    if (box) {
-      box.value = lastText;
-      box.closest("details").open = true;
-    }
-  }
 }
 
 /* ---------- rendering ---------- */
@@ -454,7 +421,7 @@ function renderBillStep() {
           <p>Photo, screenshot or e-bill — JPEG, PNG, HEIC, WebP.<br />You can also drag one here or paste with ⌘V.</p>
           <button class="primary big" id="btn-photo">📷 Scan bill photo</button>
         </div>
-        <button id="btn-add-item">＋ Enter dishes manually instead</button>
+        ${ocr.manual ? "" : `<button id="btn-add-item">＋ Enter dishes manually instead</button>`}
         <input type="file" id="file-input" accept="image/*,.heic,.heif" multiple hidden />
       </div>
       <details style="margin-top:12px">
@@ -1029,9 +996,8 @@ function updateOcrUI() {
 
   if (ocr.running) {
     if (actions) actions.style.display = "none";
-    // Progress is only meaningful for on-device OCR; the AI call is a single
-    // opaque request, so show an indeterminate bar for it instead.
-    const indet = ocr.mode === "ai" || !ocr.progress;
+    // The AI call is a single opaque request, so show an indeterminate bar.
+    const indet = true;
     area.innerHTML = `
       <div class="scan">
         <div class="scan-doc">
@@ -1041,7 +1007,7 @@ function updateOcrUI() {
         <div class="scan-body">
           <div class="scan-title">
             Reading your bill
-            <span class="badge">${ocr.mode === "ai" ? "✨ AI" : "On-device"}</span>
+            <span class="badge">✨ AI</span>
           </div>
           <div class="ocr-status">${esc(ocr.status)}</div>
           <div class="progress ${indet ? "indeterminate" : ""}">
@@ -1052,8 +1018,11 @@ function updateOcrUI() {
   } else {
     if (actions) actions.style.display = "";
     area.innerHTML = ocr.status
-      ? `<div class="ocr-status" style="margin-bottom:12px">${esc(ocr.status)}</div>`
+      ? `<div class="ocr-status scan-fail" role="alert">${esc(ocr.status)}</div>
+         ${ocr.manual ? `<button class="primary big" id="btn-manual-after-fail">Add dishes manually</button>` : ""}`
       : "";
+    const manual = document.getElementById("btn-manual-after-fail");
+    if (manual) manual.onclick = () => goManualEntry();
   }
 }
 

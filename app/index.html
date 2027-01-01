@@ -11,7 +11,7 @@
     <title>Divvy — Split any food bill</title>
     <meta
       name="description"
-      content="Scan any food bill, tag who ate what, and see exactly what each person owes. Splits stay in your browser. AI scans send the photo to the bill-reading service; on-device OCR does not."
+      content="Scan any food bill, tag who ate what, and see exactly what each person owes. Splits stay in your browser. AI scans send the photo to the bill-reading service. If reading fails, you can add dishes manually."
     />
 
     <link rel="canonical" href="https://www.divvyit.online/app" />
@@ -50,14 +50,6 @@
     <meta name="apple-mobile-web-app-title" content="Divvy" />
 
     <link rel="stylesheet" href="/src/style.css" />
-
-    <!-- OCR engine (only fetched when you actually scan an image) -->
-    <script
-      defer
-      src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"
-      integrity="sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F"
-      crossorigin="anonymous"
-    ></script>
   </head>
   <body>
     <div id="app">
