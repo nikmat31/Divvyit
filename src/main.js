@@ -9,15 +9,15 @@ const PALETTE = [
   "#8b5cf6", "#ec4899", "#14b8a6", "#f97316", "#64748b",
 ];
 const CURRENCIES = [
-  { sym: "₹", code: "INR" },
-  { sym: "$", code: "USD" },
-  { sym: "€", code: "EUR" },
-  { sym: "£", code: "GBP" },
-  { sym: "¥", code: "JPY" },
-  { sym: "A$", code: "AUD" },
-  { sym: "C$", code: "CAD" },
-  { sym: "S$", code: "SGD" },
-  { sym: "AED ", code: "AED" },
+  { sym: "₹", code: "INR", decimals: 2 },
+  { sym: "$", code: "USD", decimals: 2 },
+  { sym: "€", code: "EUR", decimals: 2 },
+  { sym: "£", code: "GBP", decimals: 2 },
+  { sym: "¥", code: "JPY", decimals: 0 },
+  { sym: "A$", code: "AUD", decimals: 2 },
+  { sym: "C$", code: "CAD", decimals: 2 },
+  { sym: "S$", code: "SGD", decimals: 2 },
+  { sym: "AED ", code: "AED", decimals: 2 },
 ];
 
 // Single source of truth for a blank bill. Both startup and "clear everything"
@@ -98,8 +98,11 @@ function save() {
 function uid() {
   return Math.random().toString(36).slice(2, 9);
 }
+function currencyDecimals() {
+  return CURRENCIES.find((c) => c.sym === state.currency)?.decimals ?? 2;
+}
 function money(n) {
-  return state.currency + (Number(n) || 0).toFixed(2);
+  return state.currency + (Number(n) || 0).toFixed(currencyDecimals());
 }
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) =>
@@ -167,6 +170,20 @@ function setShare(itemId, memberId, delta, exact) {
   else it.shares[memberId] = next;
   save();
   render();
+}
+
+// A second scan used to append silently and double the bill. Ask first.
+function prepareImport() {
+  if (!state.items.length) return true;
+  const replace = confirm(
+    "This bill already has dishes.\n\nOK replaces them with the new scan.\nCancel adds the new dishes to the current bill.",
+  );
+  if (replace) {
+    state.items = [];
+    state.charges = { tax: "", tip: "", service: "", discount: "" };
+    state.billTotal = 0;
+  }
+  return true;
 }
 
 function importParsed({ items, charges, detected, meta }) {
@@ -237,6 +254,7 @@ async function handleFiles(fileList) {
           updateOcrUI();
         },
       });
+      prepareImport();
       importParsed({
         items: ai.items,
         charges: {
@@ -296,6 +314,7 @@ async function handleFiles(fileList) {
       if (parsed.items.length) {
         imported += parsed.items.length;
         ocr = { running: false, progress: 100, status: "" };
+        prepareImport();
         importParsed(parsed);
       }
     } catch (e) {
@@ -552,13 +571,14 @@ function renderCharges(totals) {
 }
 
 function renderTotals(t) {
+  const shown = allocateDisplay(t);
   const rows = t.perMember
     .map(
-      (m) => `
+      (m, i) => `
       <div class="total-row">
         <span class="dot" style="background:${m.color}"></span>
         <span class="who">${esc(m.name)}<small>${money(m.food)} food · ${money(m.extra)} extras</small></span>
-        <span class="amt">${money(m.total)}</span>
+        <span class="amt">${money(shown[i])}</span>
       </div>`,
     )
     .join("");
@@ -639,14 +659,16 @@ function renderCta(totals) {
 }
 
 /* ---------- shareable receipt ---------- */
-// Round each person's share to a whole number while keeping the sum exactly
-// equal to the rounded total (largest-remainder method).
-function roundShares(amounts, target) {
-  const tgt = Math.round(target);
-  const floor = amounts.map((a) => Math.floor(a));
+// Round each person's share to the currency's minor unit while keeping the
+// sum exactly equal to the rounded total (largest-remainder method).
+function roundShares(amounts, target, decimals = currencyDecimals()) {
+  const factor = 10 ** decimals;
+  const scaled = amounts.map((a) => a * factor);
+  const tgt = Math.round(target * factor);
+  const floor = scaled.map((a) => Math.floor(a));
   const res = floor.slice();
   let rem = tgt - floor.reduce((s, x) => s + x, 0);
-  const order = amounts.map((a, i) => ({ i, frac: a - Math.floor(a) }));
+  const order = scaled.map((a, i) => ({ i, frac: a - Math.floor(a) }));
   if (rem > 0) {
     order.sort((a, b) => b.frac - a.frac);
     for (let k = 0; k < rem; k++) res[order[k % order.length].i]++;
@@ -654,7 +676,18 @@ function roundShares(amounts, target) {
     order.sort((a, b) => a.frac - b.frac);
     for (let k = 0; k < -rem; k++) res[order[k % order.length].i]--;
   }
-  return res;
+  return res.map((n) => n / factor);
+}
+
+function allocateDisplay(t) {
+  return roundShares(
+    t.perMember.map((m) => m.total),
+    t.grand,
+  );
+}
+
+function formatAmount(n) {
+  return (Number(n) || 0).toFixed(currencyDecimals());
 }
 
 function buildReceipt(t) {
@@ -669,10 +702,10 @@ function buildReceipt(t) {
         return (it.name || "Item").trim() + (w > 1 ? ` ×${w}` : "");
       }),
   }));
-  const rounded = roundShares(people.map((p) => p.exact), t.grand);
+  const rounded = allocateDisplay(t);
   people.forEach((p, i) => (p.amount = rounded[i] || 0));
   const grand = rounded.reduce((s, x) => s + x, 0);
-  const subtotal = Math.round(t.subtotal);
+  const subtotal = roundShares([t.subtotal], t.subtotal)[0];
   return { people, subtotal, extras: grand - subtotal, grand };
 }
 
@@ -699,8 +732,8 @@ function shareText() {
   const cur = state.currency.trim();
   const title = state.billName.trim() || "Bill Split";
   const lines = [`*${title}* — ${formatDate(state.billDate)}`, ""];
-  R.people.forEach((p) => lines.push(`${p.name}: ${cur}${p.amount}`));
-  lines.push("", `Total: ${cur}${R.grand}`, "", "PAID ✅ now pay up — via Divvy");
+  R.people.forEach((p) => lines.push(`${p.name}: ${cur}${formatAmount(p.amount)}`));
+  lines.push("", `Total: ${cur}${formatAmount(R.grand)}`, "", "PAID ✅ now pay up — via Divvy");
   return lines.join("\n");
 }
 
@@ -841,7 +874,7 @@ function receiptCanvas() {
     x.font = `700 23px ${MONO}`;
     x.fillText(p.name, P + 24, y);
     const nameW = x.measureText(p.name).width;
-    const amt = cur + p.amount;
+    const amt = cur + formatAmount(p.amount);
     x.textAlign = "right";
     x.fillText(amt, W - P, y);
     const amtW = x.measureText(amt).width;
@@ -858,7 +891,7 @@ function receiptCanvas() {
     x.font = `${bold ? 700 : 400} ${bold ? 23 : 17}px ${MONO}`;
     x.fillText(label, P, y);
     x.textAlign = "right";
-    x.fillText(cur + val, W - P, y);
+    x.fillText(cur + formatAmount(val), W - P, y);
   };
   sumLine("Subtotal", R.subtotal, false);
   sumLine("Tax, tip & extras", R.extras, false);
@@ -1088,6 +1121,7 @@ function wire() {
       return;
     }
     box.value = "";
+    prepareImport();
     importParsed(parsed);
     goStep(3);
   });
