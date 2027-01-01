@@ -12,34 +12,37 @@ import { coolingModels, cooldownFor, updateCooldowns } from "./_cooldown.js";
 // demand" often enough that one-shot calls fail most of the time, so overload
 // has to be survivable rather than fatal.
 //
-// Order comes from measurement, not inference (2026-10-01, this key):
-//   gemini-3.8-flash, 3.7-flash, flash-latest  503 "high demand", repeatedly
-//   gemini-3.6-flash                           200 in ~1.2–2.3s, correct twice
-//   gemini-3.5-flash                           200 in ~2.3s, correct
-//   gemini-3.1-flash-lite                      200 after one 503
-//   gemini-2.5-flash, 2.5-flash-lite, 2.0      404 "no longer available"
-// The newest model is where every free-tier caller piles in, so leading with
-// it — directly or through the -latest alias — is what kept failing. One
-// release back has the same accuracy on bills and spare capacity. The aliases
-// stay at the back so the chain still has a working tail when these pinned
-// versions are eventually retired.
+// Order comes from measurement, not inference.
+// 2026-10-01: 3.6-flash and 3.5-flash answered in ~2s; lite was the spare.
+// 2027-01-01, same key, live POST /api/parse-bill:
+//   gemini-3.6-flash        504 after the 7s stall timeout
+//   gemini-3.5-flash        504 after the 7s stall timeout
+//   gemini-3.1-flash-lite   200 in ~0.9s, correct bill
+// GET /api/parse-bill?models still lists those three plus 3.5-flash-lite,
+// 2.5-flash, 2.5-flash-lite, and the -latest aliases. Leading with the models
+// that currently stall costs every cold scan ~14s before lite is tried.
+// Lite models go first because that is where capacity is today. The flash
+// pins and aliases stay on the chain so a lite outage still has a fallback.
 //
 // GET /api/parse-bill?models lists what the deployed key can call; check it
 // and x-ai-trace before reordering. GEMINI_MODEL (comma-separated) overrides.
 const DEFAULT_MODEL_CHAIN = [
-  "gemini-3.6-flash",
-  "gemini-3.5-flash",
   "gemini-3.1-flash-lite",
+  "gemini-3.5-flash-lite",
   "gemini-flash-lite-latest",
+  "gemini-2.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3.6-flash",
   "gemini-flash-latest",
 ];
 
 // A single attempt is capped so one slow model can't eat the whole budget; the
 // budget caps the handler as a whole, keeping us inside the platform's function
-// limit even after retries. Healthy answers measured 1.1–3.0s, and stalls are
-// all-or-nothing rather than slow-but-arriving, so 7s cuts a stall short with
-// room to spare for a dense bill. 20s fits three stalled models and a fourth try.
-const DEFAULT_ATTEMPT_MS = 7000;
+// limit even after retries. Healthy lite answers on 2027-01-01 were ~0.9–1.1s.
+// Stalls still run until the abort, so 5s cuts a stall sooner than 7s while
+// leaving room for a dense bill. 20s fits three stalls and a fourth try, and
+// stays under the Edge runtime's 25s time-to-first-byte limit.
+const DEFAULT_ATTEMPT_MS = 5000;
 const DEFAULT_BUDGET_MS = 20000;
 const ATTEMPTS_PER_MODEL = 2;
 const MIN_ATTEMPT_MS = 2500; // no point starting an attempt we can't finish

@@ -16,6 +16,12 @@
 const DEFAULT_PER_IP_HOURLY = 30; // per public IP — mobile carriers put many users behind one
 const DEFAULT_PER_DAY = 500;
 const TIMEOUT_MS = 1500; // never let metering add real latency
+// After Redis fails, skip further calls on this isolate for a short window so
+// a archived or unreachable database cannot add 1.5s to every scan (M8).
+const REDIS_BACKOFF_AFTER = 2;
+const REDIS_BACKOFF_MS = 60_000;
+let redisFailures = 0;
+let redisSkipUntil = 0;
 
 export function configured(env) {
   return Boolean(env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN);
@@ -47,6 +53,7 @@ function hourKey() {
  * Upstash's pipeline endpoint returns results in order.
  */
 export async function pipeline(env, commands) {
+  if (Date.now() < redisSkipUntil) return null;
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
@@ -59,13 +66,31 @@ export async function pipeline(env, commands) {
       body: JSON.stringify(commands),
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      noteRedisFailure();
+      return null;
+    }
+    redisFailures = 0;
     return await res.json();
   } catch {
+    noteRedisFailure();
     return null; // fail open
   } finally {
     clearTimeout(t);
   }
+}
+
+function noteRedisFailure() {
+  redisFailures += 1;
+  if (redisFailures >= REDIS_BACKOFF_AFTER) {
+    redisSkipUntil = Date.now() + REDIS_BACKOFF_MS;
+  }
+}
+
+// Test hook: backoff is isolate-local by design.
+export function resetRedisBackoff() {
+  redisFailures = 0;
+  redisSkipUntil = 0;
 }
 
 /**
