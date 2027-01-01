@@ -5,6 +5,16 @@
 // - Extra charges (tax + tip + service − discount) are distributed
 //   proportionally to each person's food subtotal.
 
+import { toNumber } from "./parser.js";
+
+/** Parse a typed price or charge. Grouped thousands work; negatives become 0. */
+export function parseMoney(raw) {
+  if (raw == null || raw === "") return 0;
+  if (typeof raw === "string" && /^\s*-/.test(raw)) return 0;
+  const n = typeof raw === "number" ? raw : toNumber(raw);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 export function computeTotals(state) {
   const { members, items, charges } = state;
   const memberIds = new Set(members.map((m) => m.id));
@@ -14,7 +24,7 @@ export function computeTotals(state) {
   let unassignedTotal = 0;
 
   for (const it of items) {
-    const price = Number(it.price) || 0;
+    const price = parseMoney(it.price);
     if (price) subtotal += price;
 
     const entries = Object.entries(it.shares || {}).filter(
@@ -41,10 +51,10 @@ export function computeTotals(state) {
     itemBreakdown[it.id] = bd;
   }
 
-  const tax = Number(charges.tax) || 0;
-  const tip = Number(charges.tip) || 0;
-  const service = Number(charges.service) || 0;
-  const discount = Number(charges.discount) || 0;
+  const tax = parseMoney(charges.tax);
+  const tip = parseMoney(charges.tip);
+  const service = parseMoney(charges.service);
+  const discount = parseMoney(charges.discount);
   const extras = tax + tip + service - discount;
 
   const perMember = members.map((m) => {

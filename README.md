@@ -113,6 +113,12 @@ The landing page is at `http://localhost:8777` and the app itself at
 via `file://` won't work, because browsers block module loading there. The AI
 function doesn't run locally, so scans fall back to on-device OCR.
 
+Parser and split maths have a small Node test suite (no extra packages):
+
+```bash
+npm test
+```
+
 ### Deploy
 
 Works on any host that serves static files and functions.
