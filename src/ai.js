@@ -32,6 +32,10 @@ export async function parseBillWithAI(file, { onStatus } = {}) {
   onStatus?.("Reading the bill with AI…");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  // The proxy walks a model chain. A stall is aborted after ~5s, so if the
+  // first model has not answered by then the UI should say we moved on.
+  const hop1 = setTimeout(() => onStatus?.("Trying another model…"), 5000);
+  const hop2 = setTimeout(() => onStatus?.("Trying another model…"), 10000);
 
   let res;
   try {
@@ -49,6 +53,8 @@ export async function parseBillWithAI(file, { onStatus } = {}) {
     );
   } finally {
     clearTimeout(timer);
+    clearTimeout(hop1);
+    clearTimeout(hop2);
   }
 
   // No function deployed: a static host returns the HTML shell or a 404.
