@@ -2,6 +2,7 @@ import { parseReceipt } from "./parser.js";
 import { computeTotals } from "./split.js";
 import { parseBillWithAI, AIError } from "./ai.js";
 import { inspectPhotoQuality } from "./quality.js";
+import { reviewScan } from "./review.js";
 
 const STORAGE_KEY = "divvy.v1";
 const PALETTE = [
@@ -28,6 +29,7 @@ function blankState(currency = "₹") {
     billName: "",
     billDate: "",
     billTotal: 0, // total printed on the bill, for reconciliation
+    scanConfidence: "",
     members: [],
     items: [],
     charges: { tax: "", tip: "", service: "", discount: "" },
@@ -82,6 +84,9 @@ function migrate(s) {
   const out = { ...base, ...s, currency: s.currency || "₹" };
   out.billName = typeof s.billName === "string" ? s.billName : "";
   out.billDate = typeof s.billDate === "string" ? s.billDate : "";
+  out.scanConfidence = ["high", "medium", "low"].includes(s.scanConfidence)
+    ? s.scanConfidence
+    : "";
   out.charges = { ...base.charges, ...(s.charges || {}) };
   out.members = Array.isArray(s.members) ? s.members : [];
   out.items = (Array.isArray(s.items) ? s.items : []).map((it) => {
@@ -184,11 +189,12 @@ function prepareImport() {
     state.items = [];
     state.charges = { tax: "", tip: "", service: "", discount: "" };
     state.billTotal = 0;
+    state.scanConfidence = "";
   }
   return true;
 }
 
-function importParsed({ items, charges, detected, meta }) {
+function importParsed({ items, charges, detected, meta, confidence }) {
   items.forEach((it) =>
     state.items.push({
       id: uid(),
@@ -203,6 +209,7 @@ function importParsed({ items, charges, detected, meta }) {
   }
   // Remember what the bill itself claimed, so we can flag bad scans.
   if (detected?.total) state.billTotal = detected.total;
+  if (confidence) state.scanConfidence = confidence;
 
   // The AI can also read the venue, date and currency straight off the bill —
   // prefill them, but never clobber something the user already set.
@@ -312,6 +319,7 @@ async function handleFiles(fileList) {
           date: ai.date,
           currencySymbol: ai.currencySymbol,
         },
+        confidence: ai.confidence,
       });
       imported += ai.items.length;
       ocr = {
@@ -471,15 +479,34 @@ function renderBillStep() {
 }
 
 /* ---------- Step 3: split ---------- */
+function currentReview(totals) {
+  return reviewScan({
+    items: state.items,
+    charges: state.charges,
+    printedTotal: state.billTotal,
+    confidence: state.scanConfidence,
+    grand: totals.grand,
+  });
+}
+
 function renderSplitStep(totals) {
+  const review = currentReview(totals);
   return `
     <div class="pane-head">
       <h2>Who had what?</h2>
       <p>Tap a name under each dish. Use −/+ when someone had more than one.</p>
     </div>
-    ${renderItems(totals)}
-    ${renderCharges(totals)}
-    ${renderTotals(totals)}`;
+    ${
+      review.needsReview
+        ? `<div class="review-banner" role="status">
+            <p>${esc(review.message)}</p>
+            <button class="primary" id="btn-retake-clearer">Retake a clearer photo</button>
+          </div>`
+        : ""
+    }
+    ${renderItems(totals, review)}
+    ${renderCharges(totals, review)}
+    ${renderTotals(totals, review)}`;
 }
 
 // The "Nikhil ₹200 · Priya ₹100" line under a dish. Kept separate so it can be
@@ -499,9 +526,9 @@ function perLineHTML(it, totals) {
   return parts.length ? `<div class="per">${parts.join("  ·  ")}</div>` : "";
 }
 
-function renderItems(totals) {
+function renderItems(totals, review = currentReview(totals)) {
   const rows = state.items
-    .map((it) => {
+    .map((it, index) => {
       const everyoneChip =
         state.members.length > 1
           ? `<button class="assign-chip everyone ${isEveryone(it) ? "on" : ""}" data-everyone="${it.id}">👥 Everyone</button>`
@@ -527,7 +554,7 @@ function renderItems(totals) {
         .join("");
 
       return `
-        <div class="item">
+        <div class="item ${review.itemFlags[index] ? "suspect" : ""}">
           <div class="top">
             <input class="name" data-field="name" data-id="${it.id}" value="${esc(it.name)}" placeholder="Dish name" aria-label="Dish name" />
             <input class="price" data-field="price" data-id="${it.id}" value="${esc(it.price)}" inputmode="decimal" placeholder="0.00" aria-label="Price" />
@@ -549,9 +576,9 @@ function renderItems(totals) {
     </section>`;
 }
 
-function renderCharges(totals) {
+function renderCharges(totals, review = currentReview(totals)) {
   const f = (k, label) =>
-    `<div><label for="ch-${k}">${label}</label><input id="ch-${k}" data-charge="${k}" value="${esc(state.charges[k])}" inputmode="decimal" placeholder="0.00" /></div>`;
+    `<div class="${review.chargeFlags[k] ? "suspect" : ""}"><label for="ch-${k}">${label}</label><input id="ch-${k}" data-charge="${k}" value="${esc(state.charges[k])}" inputmode="decimal" placeholder="0.00" /></div>`;
   const any = ["tax", "tip", "service", "discount"].some((k) => Number(state.charges[k]));
   return `
     <section class="card">
@@ -572,7 +599,7 @@ function renderCharges(totals) {
     </section>`;
 }
 
-function renderTotals(t) {
+function renderTotals(t, review = currentReview(t)) {
   const shown = allocateDisplay(t);
   const rows = t.perMember
     .map(
@@ -600,7 +627,7 @@ function renderTotals(t) {
       mismatch = `<div class="warn">
         ⚠︎ This adds up to <b>${money(t.grand)}</b> but the bill says
         <b>${money(printed)}</b> (${diff > 0 ? "+" : "−"}${money(Math.abs(diff))}).
-        The scan probably misread a row — check the amounts above.
+        ${review.needsReview ? "Check the highlighted amounts above." : "The scan probably misread a row — check the amounts above."}
         <button class="link" id="btn-dismiss-mismatch">Dismiss</button>
       </div>`;
     } else {
@@ -1121,6 +1148,10 @@ function wire() {
     };
   }
   on("btn-rescan", "click", () => goStep(2));
+  on("btn-retake-clearer", "click", () => {
+    goStep(2);
+    document.getElementById("file-input")?.click();
+  });
 
   wireTotalsCard();
 

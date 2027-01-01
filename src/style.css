@@ -673,6 +673,24 @@ header.app select {
   background: var(--panel-2);
   transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
 }
+.item.suspect,
+.charges .suspect input {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 18%, transparent);
+}
+.review-banner {
+  margin: 0 0 14px;
+  padding: 12px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+}
+.review-banner p {
+  margin: 0 0 10px;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
 .item:focus-within {
   border-color: var(--brand);
   box-shadow: var(--sh-1);
