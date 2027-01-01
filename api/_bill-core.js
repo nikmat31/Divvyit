@@ -48,7 +48,11 @@ const DEFAULT_BUDGET_MS = 20000;
 const ATTEMPTS_PER_MODEL = 2;
 const MIN_ATTEMPT_MS = 2500; // no point starting an attempt we can't finish
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // ~5MB decoded; the client sends far less
+// Vercel Edge rejects bodies over 4.5 MB with a plain-text 413 before this
+// handler runs. Cap the decoded image so the base64 JSON body stays under that
+// limit and we can still answer with JSON.
+const MAX_BODY_BYTES = 4_200_000;
+const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const ALLOWED_MIME = /^image\/(jpeg|png|webp|heic|heif)$/i;
 
 // Gemini structured-output schema. Forcing a schema is what stops the model
@@ -361,6 +365,11 @@ export async function handleParseBill(request, env) {
   }
 
   if (wantsModels) return json(await listModels(apiKey), 200, origin);
+
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > MAX_BODY_BYTES) {
+    return json({ error: "Image too large — resize and retry." }, 413, origin);
+  }
 
   let body;
   try {

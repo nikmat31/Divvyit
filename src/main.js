@@ -397,7 +397,8 @@ function renderStepbar() {
         const done = s.n < step && stepReachable(s.n);
         return `<button data-step="${s.n}" class="${active ? "active" : ""} ${done ? "done" : ""}"
             ${stepReachable(s.n) ? "" : "disabled"}
-            ${active ? 'aria-current="step"' : ""}>
+            ${active ? 'aria-current="step"' : ""}
+            aria-label="${s.label}">
             <span class="n">${done ? "✓" : s.n}</span><span class="lbl">${s.label}</span>
           </button>`;
       }).join("")}
@@ -431,6 +432,7 @@ function renderPeopleStep() {
       <h2>People <span class="count">${state.members.length || ""}</span></h2>
       <div class="members">${chips || '<span class="empty">Nobody yet. Add the first person below.</span>'}</div>
       <form class="add-member" id="member-form">
+        <label class="sr-only" for="member-name">Name</label>
         <input id="member-name" placeholder="Add a name…" autocomplete="off" enterkeyhint="done" />
         <button class="primary" type="submit">Add</button>
       </form>
@@ -509,7 +511,7 @@ function renderItems(totals) {
           const w = Number(it.shares[m.id]) || 0;
           if (w > 0) {
             return `
-              <span class="assign-chip on" style="color:${m.color}">
+              <span class="assign-chip on">
                 <span class="dot" style="background:${m.color}"></span>${esc(m.name)}
                 <span class="stepper">
                   <button data-dec="${it.id}" data-member="${m.id}" title="Fewer">−</button>
