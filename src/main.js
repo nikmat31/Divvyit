@@ -421,7 +421,7 @@ function renderBillStep() {
           <p>Photo, screenshot or e-bill — JPEG, PNG, HEIC, WebP.<br />You can also drag one here or paste with ⌘V.</p>
           <button class="primary big" id="btn-photo">📷 Scan bill photo</button>
         </div>
-        <button id="btn-add-item">＋ Enter dishes manually instead</button>
+        ${ocr.manual ? "" : `<button id="btn-add-item">＋ Enter dishes manually instead</button>`}
         <input type="file" id="file-input" accept="image/*,.heic,.heif" multiple hidden />
       </div>
       <details style="margin-top:12px">
@@ -1018,7 +1018,7 @@ function updateOcrUI() {
   } else {
     if (actions) actions.style.display = "";
     area.innerHTML = ocr.status
-      ? `<div class="ocr-status" role="alert" style="margin-bottom:12px">${esc(ocr.status)}</div>
+      ? `<div class="ocr-status scan-fail" role="alert">${esc(ocr.status)}</div>
          ${ocr.manual ? `<button class="primary big" id="btn-manual-after-fail">Add dishes manually</button>` : ""}`
       : "";
     const manual = document.getElementById("btn-manual-after-fail");
