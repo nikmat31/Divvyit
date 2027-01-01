@@ -1,17 +1,6 @@
-// Client-side OCR built to cope with whatever image a phone or laptop throws
-// at it: JPEG, PNG, WebP, GIF, BMP, TIFF, AVIF and iPhone HEIC/HEIF, plus
-// dark-mode screenshots of electronic bills.
-//
-// Pipeline: decode -> orient -> auto-crop to the receipt -> rescale for
-// legibility -> grayscale -> auto-invert -> adaptive threshold -> Tesseract.
-// Weak results trigger progressively different retries (gentler threshold,
-// then 90° rotations) before giving up.
-
-// Tesseract needs roughly 20-30px tall characters. Receipts are tall and
-// narrow, so we size by the SHORT side and cap total pixels for speed.
-const TARGET_SHORT = 1300;
-const MAX_PIXELS = 5_000_000;
-const MAX_LONG = 4200;
+// Client-side image prep for AI bill upload.
+// Decode, honour EXIF orientation, crop to the receipt, and resize before the
+// photo is sent to the bill-reading API. There is no on-device OCR path.
 
 export function isPdf(file) {
   return file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
@@ -90,23 +79,6 @@ function makeCanvas(w, h) {
 function ctxOf(c) {
   return c.getContext("2d", { willReadFrequently: true });
 }
-function copyCanvas(src) {
-  const c = makeCanvas(src.width, src.height);
-  ctxOf(c).drawImage(src, 0, 0);
-  return c;
-}
-function rotate90(src, turns) {
-  const t = ((turns % 4) + 4) % 4;
-  if (!t) return copyCanvas(src);
-  const swap = t % 2 === 1;
-  const c = makeCanvas(swap ? src.height : src.width, swap ? src.width : src.height);
-  const x = ctxOf(c);
-  x.translate(c.width / 2, c.height / 2);
-  x.rotate((t * Math.PI) / 2);
-  x.drawImage(src, -src.width / 2, -src.height / 2);
-  return c;
-}
-
 function toCanvas({ src, w, h }) {
   if (!w || !h) throw new Error("empty-image");
   const c = makeCanvas(w, h);
@@ -312,136 +284,6 @@ function autoCrop(canvas) {
   return out;
 }
 
-// Size so characters land in Tesseract's comfort zone: drive the SHORT side to
-// ~1300px rather than capping the long side, which used to shrink tall
-// receipts until the text was unreadable.
-function resizeForOcr(canvas) {
-  const w = canvas.width;
-  const h = canvas.height;
-  const short = Math.min(w, h);
-  let scale = TARGET_SHORT / short;
-  if (Math.max(w, h) * scale > MAX_LONG) scale = MAX_LONG / Math.max(w, h);
-  if (w * scale * h * scale > MAX_PIXELS) scale = Math.sqrt(MAX_PIXELS / (w * h));
-  scale = Math.min(scale, 3);
-  if (Math.abs(scale - 1) < 0.02) return canvas;
-
-  const out = makeCanvas(w * scale, h * scale);
-  const x = ctxOf(out);
-  x.imageSmoothingEnabled = true;
-  x.imageSmoothingQuality = "high";
-  x.drawImage(canvas, 0, 0, out.width, out.height);
-  return out;
-}
-
-/* ---------------- enhancement ---------------- */
-
-function adaptiveThreshold(gray, W, H) {
-  const iw = W + 1;
-  const integral = new Int32Array(iw * (H + 1));
-  for (let y = 0; y < H; y++) {
-    let rowSum = 0;
-    for (let x = 0; x < W; x++) {
-      rowSum += gray[y * W + x];
-      integral[(y + 1) * iw + (x + 1)] = integral[y * iw + (x + 1)] + rowSum;
-    }
-  }
-  // Window ~ a few text lines tall; too large re-introduces background shading.
-  const r = Math.max(6, Math.round(Math.min(W, H) / 40));
-  const out = new Uint8Array(W * H);
-  for (let y = 0; y < H; y++) {
-    const y0 = Math.max(0, y - r);
-    const y1 = Math.min(H - 1, y + r);
-    for (let x = 0; x < W; x++) {
-      const x0 = Math.max(0, x - r);
-      const x1 = Math.min(W - 1, x + r);
-      const area = (x1 - x0 + 1) * (y1 - y0 + 1);
-      const sum =
-        integral[(y1 + 1) * iw + (x1 + 1)] -
-        integral[y0 * iw + (x1 + 1)] -
-        integral[(y1 + 1) * iw + x0] +
-        integral[y0 * iw + x0];
-      out[y * W + x] = gray[y * W + x] < sum / area - 8 ? 0 : 255;
-    }
-  }
-  gray.set(out);
-}
-
-function contrastStretch(gray) {
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
-  const loCut = gray.length * 0.02;
-  const hiCut = gray.length * 0.98;
-  let acc = 0, lo = 0, hi = 255;
-  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= loCut) { lo = v; break; } }
-  acc = 0;
-  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= hiCut) { hi = v; break; } }
-  const range = Math.max(1, hi - lo);
-  for (let i = 0; i < gray.length; i++) {
-    const v = ((gray[i] - lo) / range) * 255;
-    gray[i] = v < 0 ? 0 : v > 255 ? 255 : v;
-  }
-}
-
-function enhance(canvas, { binarize }) {
-  const W = canvas.width;
-  const H = canvas.height;
-  const ctx = ctxOf(canvas);
-  const img = ctx.getImageData(0, 0, W, H);
-  const d = img.data;
-
-  const gray = new Uint8Array(W * H);
-  let sum = 0;
-  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-    const g = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0;
-    gray[p] = g;
-    sum += g;
-  }
-
-  // Dark-mode screenshot (light text on dark) — invert so text is dark on light.
-  if (sum / gray.length < 110) {
-    for (let p = 0; p < gray.length; p++) gray[p] = 255 - gray[p];
-  }
-
-  if (binarize) adaptiveThreshold(gray, W, H);
-  else contrastStretch(gray);
-
-  for (let p = 0, i = 0; p < gray.length; p++, i += 4) {
-    d[i] = d[i + 1] = d[i + 2] = gray[p];
-    d[i + 3] = 255;
-  }
-  ctx.putImageData(img, 0, 0);
-  return canvas;
-}
-
-/* ---------------- recognition ---------------- */
-
-let workerPromise = null;
-async function getWorker(onProgress) {
-  const T = globalThis.Tesseract;
-  if (!T) {
-    throw new Error(
-      "OCR engine didn't load (it needs an internet connection the first time). You can still paste the bill text or add dishes manually.",
-    );
-  }
-  if (!workerPromise) {
-    workerPromise = T.createWorker("eng", 1, {
-      logger: (m) => {
-        if (m.status === "recognizing text" && workerPromise?._onProgress) {
-          workerPromise._onProgress(Math.round(m.progress * 100));
-        }
-      },
-    }).catch((e) => {
-      workerPromise = null;
-      throw e;
-    });
-  }
-  const worker = await workerPromise;
-  workerPromise._onProgress = onProgress;
-  return worker;
-}
-
-// Exposed so the preprocessing stages can be inspected and tested in isolation.
-export const _internals = { loadDrawable, toCanvas, autoCrop, resizeForOcr, enhance, rotate90 };
 
 /**
  * Decode + crop an image for UPLOAD to a vision model. Deliberately keeps full
@@ -505,61 +347,3 @@ export async function prepareForUpload(file, opts = {}) {
   return { base64, mimeType: "image/jpeg", width: out.width, height: out.height };
 }
 
-/**
- * @param file      an image File/Blob
- * @param opts.evaluate(text) -> number   how useful the text is (item count)
- * @param opts.onProgress(pct)
- * @param opts.onStatus(msg)
- */
-export async function runOCR(file, opts = {}) {
-  const { evaluate = () => 1, onProgress, onStatus } = opts;
-
-  if (isPdf(file)) throw friendlyDecodeError(file);
-
-  onStatus?.("Reading image…");
-  let drawable;
-  try {
-    drawable = await loadDrawable(file);
-  } catch {
-    throw friendlyDecodeError(file);
-  }
-
-  let prepared;
-  try {
-    onStatus?.("Finding the bill…");
-    prepared = resizeForOcr(autoCrop(toCanvas(drawable)));
-  } finally {
-    drawable.cleanup?.();
-  }
-
-  const worker = await getWorker(onProgress);
-  let best = { text: "", score: -1 };
-
-  const attempt = async (label, canvas, psm) => {
-    onStatus?.(label);
-    await worker.setParameters({
-      tessedit_pageseg_mode: psm,
-      preserve_interword_spaces: "1",
-    });
-    const text = (await worker.recognize(canvas)).data.text || "";
-    const score = evaluate(text);
-    if (score > best.score) best = { text, score };
-    return score;
-  };
-
-  // 1) binarised, single uniform block — right for most receipts
-  if ((await attempt("Reading the bill…", enhance(copyCanvas(prepared), { binarize: true }), "6")) >= 3)
-    return best.text;
-
-  // 2) gentler contrast, column segmentation — for glossy or low-contrast photos
-  if ((await attempt("Trying a sharper pass…", enhance(copyCanvas(prepared), { binarize: false }), "4")) >= 3)
-    return best.text;
-
-  // 3) the bill may have been photographed sideways with no EXIF hint
-  for (const turns of [1, 3, 2]) {
-    const rotated = enhance(rotate90(prepared, turns), { binarize: true });
-    if ((await attempt("Checking orientation…", rotated, "6")) >= 3) return best.text;
-  }
-
-  return best.text;
-}

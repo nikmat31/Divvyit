@@ -155,6 +155,62 @@ function clean(raw) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Read a JSON body without letting an oversized upload crash the function.
+ * A ~4.25 MB body previously died with a plain-text 500 because the runtime
+ * failed while buffering it. Reject on Content-Length first, then read with a
+ * hard cap and turn any read failure into the same JSON 413.
+ */
+export async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
+  const tooLarge = {
+    ok: false,
+    status: 413,
+    error: "Image too large — resize and retry.",
+  };
+  const declared = Number(request.headers.get("content-length") || 0);
+  if (declared > maxBytes) return tooLarge;
+
+  let raw = "";
+  try {
+    if (!request.body) {
+      raw = await request.text();
+    } else {
+      const reader = request.body.getReader();
+      const chunks = [];
+      let size = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            /* the 413 below is what the client needs */
+          }
+          return tooLarge;
+        }
+        chunks.push(value);
+      }
+      const buf = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        buf.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      raw = new TextDecoder().decode(buf);
+    }
+  } catch {
+    return tooLarge;
+  }
+  if (raw.length > maxBytes) return tooLarge;
+  try {
+    return { ok: true, body: JSON.parse(raw) };
+  } catch {
+    return { ok: false, status: 400, error: "Expected a JSON body." };
+  }
+}
+
 /** Ordered list of models to try for one request. */
 function modelChain(env) {
   const pinned = String(env.GEMINI_MODEL || "")
@@ -366,17 +422,11 @@ export async function handleParseBill(request, env) {
 
   if (wantsModels) return json(await listModels(apiKey), 200, origin);
 
-  const declaredLength = Number(request.headers.get("content-length") || 0);
-  if (declaredLength > MAX_BODY_BYTES) {
-    return json({ error: "Image too large — resize and retry." }, 413, origin);
+  const parsedBody = await readJsonBody(request);
+  if (!parsedBody.ok) {
+    return json({ error: parsedBody.error }, parsedBody.status, origin);
   }
-
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ error: "Expected a JSON body." }, 400, origin);
-  }
+  const body = parsedBody.body;
 
   const { imageBase64, mimeType } = body || {};
   if (typeof imageBase64 !== "string" || !imageBase64) {
@@ -423,7 +473,7 @@ export async function handleParseBill(request, env) {
   // the budget. Bounding it matters: if we run into the platform's own function
   // limit it kills us mid-flight and the host's HTML error page goes back
   // instead of our JSON, so the client waits the full limit before it can fall
-  // back to on-device OCR. Answering ourselves is always faster.
+  // the client can offer manual entry. Answering ourselves is always faster.
   // Models another scan just found overloaded, capped or retired go to the
   // back, so only the scan that discovered the problem pays for it.
   const configuredChain = modelChain(env);
@@ -527,7 +577,7 @@ export async function handleParseBill(request, env) {
     return null;
   };
 
-  // The client shows this text and falls back to on-device OCR either way, so
+  // The client shows this text and offers manual entry either way, so
   // it should say what went wrong and whether trying again is worth it.
   const failure = async () => {
     let status = lastStatus === 504 ? 504 : 502;

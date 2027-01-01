@@ -11,7 +11,7 @@
 // nothing and every request is allowed, so the app still works before you set
 // Redis up. If Upstash itself errors or times out we also allow the request:
 // a metering outage shouldn't take the product down, and the worst case is
-// quota exhaustion, which degrades to on-device OCR rather than failing.
+// quota exhaustion, which falls back to manual entry rather than failing.
 
 const DEFAULT_PER_IP_HOURLY = 30; // per public IP — mobile carriers put many users behind one
 const DEFAULT_PER_DAY = 500;

@@ -1,8 +1,7 @@
-// Talks to our own /api/parse-bill proxy, which holds the Gemini key server
-// side. Falls back to on-device Tesseract in main.js whenever this is
-// unavailable (not deployed, offline, rate-limited, quota exhausted).
+// Talks to our own /api/parse-bill proxy, which holds the provider keys server
+// side. If the API fails, main.js asks the user to add dishes manually.
 
-import { prepareForUpload } from "./ocr.js";
+import { prepareForUpload } from "./image.js";
 
 // Same-origin by default. Point at a deployed proxy while developing locally:
 //   localStorage.setItem("divvy.aiEndpoint", "https://your-app.vercel.app/api/parse-bill")
@@ -14,9 +13,14 @@ export function endpoint() {
   }
 }
 
-// Thrown when the proxy simply isn't there — the caller should fall back
-// quietly rather than showing an error.
-export class AIUnavailable extends Error {}
+export class AIError extends Error {
+  constructor(message, { status = 0, tooLarge = false, rateLimited = false } = {}) {
+    super(message);
+    this.status = status;
+    this.tooLarge = tooLarge;
+    this.rateLimited = rateLimited;
+  }
+}
 
 const TIMEOUT_MS = 45000;
 
@@ -48,7 +52,7 @@ export async function parseBillWithAI(file, { onStatus } = {}) {
   } catch (e) {
     clearTimeout(timer);
     // Network error / aborted / no such host -> treat as "not available".
-    throw new AIUnavailable(
+    throw new AIError(
       e?.name === "AbortError" ? "AI request timed out." : "AI service unreachable.",
     );
   } finally {
@@ -57,21 +61,22 @@ export async function parseBillWithAI(file, { onStatus } = {}) {
     clearTimeout(hop2);
   }
 
-  // No function deployed: a static host returns the HTML shell or a 404.
-  if (res.status === 404 || res.status === 405) {
-    throw new AIUnavailable("AI endpoint not deployed.");
-  }
   const ctype = res.headers.get("content-type") || "";
-  if (!ctype.includes("application/json")) {
-    throw new AIUnavailable("AI endpoint not deployed.");
+  const data = ctype.includes("application/json") ? await res.json().catch(() => null) : null;
+  if (res.status === 413 || /too large/i.test(data?.error || "")) {
+    throw new AIError(data?.error || "That photo is too large to scan.", {
+      status: 413,
+      tooLarge: true,
+    });
   }
-
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const msg = data?.error || `AI request failed (${res.status})`;
-    // A missing key is a deployment problem, not a per-image failure.
-    if (res.status === 500 && /GEMINI_API_KEY/i.test(msg)) throw new AIUnavailable(msg);
-    throw new Error(msg);
+  if (res.status === 429) {
+    throw new AIError(data?.error || "AI reading is busy right now.", {
+      status: 429,
+      rateLimited: true,
+    });
+  }
+  if (!res.ok || !data) {
+    throw new AIError(data?.error || `AI request failed (${res.status}).`, { status: res.status });
   }
   const out = normalize(data);
   if (!out.items.length) {
