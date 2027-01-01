@@ -41,6 +41,8 @@ let state = migrate(load()) || blankState();
 let ocr = { running: false, progress: 0, status: "", mode: "ocr" };
 // Set while a likely-bad photo is waiting for Retake / Use anyway.
 let qualityAsk = null;
+// Photos of one bill, sent together. A long receipt can take up to 3 shots.
+let billParts = [];
 
 /* ---------- guided flow ----------
    1 People  ->  2 Bill  ->  3 Split
@@ -271,14 +273,8 @@ async function handleFiles(fileList) {
   if (!files.length) return;
   if (ocr.running || qualityAsk) return; // one scan at a time
 
-  let imported = 0;
-  let failure = null;
-
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    const label = files.length > 1 ? ` (${i + 1}/${files.length})` : "";
-
-    // Local check only. A decode failure is left for the scan path to explain.
+  for (const file of files) {
+    if (billParts.length >= 3) break;
     try {
       const quality = await inspectPhotoQuality(file);
       if (!quality.ok) {
@@ -292,52 +288,75 @@ async function handleFiles(fileList) {
     } catch {
       /* the scan itself will show a decode error if the photo cannot be read */
     }
+    billParts.push(file);
+  }
 
-    ocr = { running: true, progress: 0, status: `Reading image…${label}`, manual: false };
+  // One photo still scans straight away. Extra photos wait so a long bill can
+  // be sent as one request.
+  if (billParts.length === 1 && files.length === 1) {
+    await scanBillParts();
+    return;
+  }
+  render();
+}
+
+async function scanBillParts() {
+  if (!billParts.length || ocr.running) return;
+  const files = billParts.slice();
+  billParts = [];
+
+  let imported = 0;
+  let failure = null;
+
+  ocr = {
+    running: true,
+    progress: 0,
+    status: files.length > 1 ? "Reading photos…" : "Reading image…",
+    manual: false,
+  };
+  render();
+
+  try {
+    const ai = await parseBillWithAI(files, {
+      onStatus: (msg) => {
+        ocr.status = msg;
+        ocr.progress = 0;
+        updateOcrUI();
+      },
+    });
+    prepareImport();
+    importParsed({
+      items: ai.items,
+      charges: {
+        tax: ai.charges.tax ? String(ai.charges.tax) : "",
+        tip: ai.charges.tip ? String(ai.charges.tip) : "",
+        service: ai.charges.service ? String(ai.charges.service) : "",
+        discount: ai.charges.discount ? String(ai.charges.discount) : "",
+      },
+      detected: { total: ai.printedTotal || 0 },
+      meta: {
+        restaurant: ai.restaurant,
+        date: ai.date,
+        currencySymbol: ai.currencySymbol,
+      },
+      confidence: ai.confidence,
+    });
+    imported += ai.items.length;
+    ocr = {
+      running: false,
+      progress: 100,
+      manual: false,
+      status:
+        ai.confidence === "low"
+          ? "Read with AI, but parts of the bill were unclear — please check every amount."
+          : "",
+    };
     render();
-
-    try {
-      const ai = await parseBillWithAI(file, {
-        onStatus: (msg) => {
-          ocr.status = msg + label;
-          ocr.progress = 0;
-          updateOcrUI();
-        },
-      });
-      prepareImport();
-      importParsed({
-        items: ai.items,
-        charges: {
-          tax: ai.charges.tax ? String(ai.charges.tax) : "",
-          tip: ai.charges.tip ? String(ai.charges.tip) : "",
-          service: ai.charges.service ? String(ai.charges.service) : "",
-          discount: ai.charges.discount ? String(ai.charges.discount) : "",
-        },
-        detected: { total: ai.printedTotal || 0 },
-        meta: {
-          restaurant: ai.restaurant,
-          date: ai.date,
-          currencySymbol: ai.currencySymbol,
-        },
-        confidence: ai.confidence,
-      });
-      imported += ai.items.length;
-      ocr = {
-        running: false,
-        progress: 100,
-        manual: false,
-        status:
-          ai.confidence === "low"
-            ? "Read with AI, but parts of the bill were unclear — please check every amount."
-            : "",
-      };
-      render();
-    } catch (e) {
-      failure = e instanceof AIError || /too large/i.test(e?.message || "")
-        ? e
-        : new AIError(e?.message || "AI reading isn't available right now.");
-      console.warn("AI parse failed:", e);
-    }
+  } catch (e) {
+    failure = e instanceof AIError || /too large/i.test(e?.message || "")
+      ? e
+      : new AIError(e?.message || "AI reading isn't available right now.");
+    console.warn("AI parse failed:", e);
   }
 
   if (imported) {
@@ -459,11 +478,22 @@ function renderBillStep() {
       <div class="import-actions" id="import-actions">
         <div class="dropzone">
           <span class="zi">🧾</span>
-          <p>Photo, screenshot or e-bill — JPEG, PNG, HEIC, WebP.<br />You can also drag one here or paste with ⌘V.</p>
-          <button class="primary big" id="btn-photo">📷 Scan bill photo</button>
+          <p>Photo, screenshot, PDF, or HEIC. Long bills can use up to 3 photos.<br />You can also drag one here or paste with ⌘V.</p>
+          <button class="primary big" id="btn-camera">📷 Take photo</button>
+          <button class="big" id="btn-photo">Choose photo or PDF</button>
         </div>
+        ${
+          billParts.length
+            ? `<div class="bill-parts">
+                <p>${billParts.length} photo${billParts.length > 1 ? "s" : ""} ready for this bill.</p>
+                <button class="primary" id="btn-read-bill">Read bill</button>
+                ${billParts.length < 3 ? `<button id="btn-add-part">Add another photo</button>` : ""}
+              </div>`
+            : ""
+        }
         ${ocr.manual ? "" : `<button id="btn-add-item">＋ Enter dishes manually instead</button>`}
-        <input type="file" id="file-input" accept="image/*,.heic,.heif" multiple hidden />
+        <input type="file" id="file-input" accept="image/*,application/pdf,.heic,.heif,.pdf" multiple hidden />
+        <input type="file" id="camera-input" accept="image/*" capture="environment" hidden />
       </div>
       <details style="margin-top:12px">
         <summary class="hint" style="cursor:pointer">Or paste the bill text</summary>
@@ -1140,11 +1170,21 @@ function wire() {
   );
 
   const fileInput = document.getElementById("file-input");
+  const cameraInput = document.getElementById("camera-input");
   on("btn-photo", "click", () => fileInput?.click());
+  on("btn-camera", "click", () => cameraInput?.click());
+  on("btn-add-part", "click", () => fileInput?.click());
+  on("btn-read-bill", "click", () => scanBillParts());
   if (fileInput) {
     fileInput.onchange = (e) => {
       handleFiles(e.target.files);
       e.target.value = ""; // allow re-picking the same file
+    };
+  }
+  if (cameraInput) {
+    cameraInput.onchange = (e) => {
+      handleFiles(e.target.files);
+      e.target.value = "";
     };
   }
   on("btn-rescan", "click", () => goStep(2));
@@ -1258,7 +1298,10 @@ function imagesFrom(dt) {
     }
   }
   return out.filter(
-    (f) => f.type?.startsWith("image/") || /\.(heic|heif)$/i.test(f.name || ""),
+    (f) =>
+      f.type?.startsWith("image/") ||
+      f.type === "application/pdf" ||
+      /\.(heic|heif|pdf)$/i.test(f.name || ""),
   );
 }
 

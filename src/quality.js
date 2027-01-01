@@ -25,7 +25,7 @@ const MESSAGES = {
   bright: "This photo looks washed out — a less bright shot will read better.",
   contrast: "This photo has low contrast — the amounts may be hard to read.",
   resolution: "This photo is quite small — a closer shot will read better.",
-  long: "This bill is very long — a closer photo will keep the text readable.",
+  long: "This bill is very long — a closer photo, or a second photo of the rest, will read better.",
 };
 
 function grayFromImageData(image) {

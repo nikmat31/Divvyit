@@ -53,7 +53,10 @@ const MIN_ATTEMPT_MS = 2500; // no point starting an attempt we can't finish
 // the decoded image so a normal scan never approaches the platform limit.
 export const MAX_BODY_BYTES = 4_200_000;
 const MAX_IMAGE_BYTES = Math.floor(2.5 * 1024 * 1024);
-const ALLOWED_MIME = /^image\/(jpeg|png|webp|heic|heif)$/i;
+const ALLOWED_MIME = /^(image\/(jpeg|png|webp|heic|heif)|application\/pdf)$/i;
+const MAX_UPLOADS = 3;
+// Leave room for base64 expansion inside the 4.2 MB JSON body cap.
+const MAX_TOTAL_UPLOAD_BYTES = Math.floor(2.6 * 1024 * 1024);
 
 // Gemini structured-output schema. Forcing a schema is what stops the model
 // from returning prose or inventing extra fields.
@@ -97,7 +100,8 @@ Rules — follow exactly:
 7. "printedTotal" is the single final total printed on the bill (the amount actually payable). This is used to verify the extraction, so read it carefully.
 8. All numbers must be plain — no currency symbols, no thousands separators. Use a dot for decimals.
 9. Do NOT guess. If a row's amount is genuinely illegible, omit that row rather than inventing a number. Set "confidence" to "low" if significant parts of the bill are unreadable.
-10. Keep item names as printed (abbreviations are fine). Preserve non-Latin scripts as-is.`;
+10. Keep item names as printed (abbreviations are fine). Preserve non-Latin scripts as-is.
+11. If more than one photo or page is attached, they are parts of the SAME bill. Read every part, merge them into one list, and do not repeat a dish that appears in the overlap between photos. Use the printed total from whichever part shows the final payable amount.`;
 
 function json(body, status, origin) {
   const headers = { "content-type": "application/json; charset=utf-8" };
@@ -126,14 +130,25 @@ function num(v) {
 }
 
 /** Normalise + sanity-check whatever the model returned. */
-function clean(raw) {
-  const items = (Array.isArray(raw?.items) ? raw.items : [])
+function dedupeItems(items) {
+  const seen = new Set();
+  return items.filter((it) => {
+    const key = `${it.name.toLowerCase()}|${it.qty}|${it.price}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function clean(raw, { dedupe = false } = {}) {
+  let items = (Array.isArray(raw?.items) ? raw.items : [])
     .map((it) => ({
       name: String(it?.name ?? "").trim().slice(0, 80),
       qty: Number.isFinite(Number(it?.qty)) ? Math.max(1, Math.round(Number(it.qty))) : 1,
       price: num(it?.amount),
     }))
     .filter((it) => it.name && it.price > 0 && it.price < 1_000_000);
+  if (dedupe) items = dedupeItems(items);
 
   return {
     restaurant: String(raw?.restaurant ?? "").trim().slice(0, 80),
@@ -154,6 +169,20 @@ function clean(raw) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function readUploads(body) {
+  const raw = Array.isArray(body?.images) && body.images.length
+    ? body.images
+    : body?.imageBase64
+      ? [{ imageBase64: body.imageBase64, mimeType: body.mimeType }]
+      : [];
+  return raw
+    .map((part) => ({
+      imageBase64: typeof part?.imageBase64 === "string" ? part.imageBase64 : "",
+      mimeType: String(part?.mimeType || "").toLowerCase(),
+    }))
+    .filter((part) => part.imageBase64);
+}
 
 /**
  * Read a JSON body without letting an oversized upload crash the function.
@@ -220,7 +249,7 @@ function modelChain(env) {
   return [...new Set(pinned.length ? pinned : DEFAULT_MODEL_CHAIN)];
 }
 
-function requestBody(imageBase64, mimeType, sendThinkingConfig) {
+function requestBody(uploads, sendThinkingConfig) {
   const generationConfig = {
     temperature: 0, // deterministic extraction, not creative writing
     responseMimeType: "application/json",
@@ -239,7 +268,9 @@ function requestBody(imageBase64, mimeType, sendThinkingConfig) {
         role: "user",
         parts: [
           { text: PROMPT },
-          { inline_data: { mime_type: mimeType, data: imageBase64 } },
+          ...uploads.map((part) => ({
+            inline_data: { mime_type: part.mimeType, data: part.imageBase64 },
+          })),
         ],
       },
     ],
@@ -428,17 +459,31 @@ export async function handleParseBill(request, env) {
   }
   const body = parsedBody.body;
 
-  const { imageBase64, mimeType } = body || {};
-  if (typeof imageBase64 !== "string" || !imageBase64) {
+  const uploads = readUploads(body);
+  if (!uploads.length) {
     return json({ error: "Missing imageBase64." }, 400, origin);
   }
-  if (!ALLOWED_MIME.test(String(mimeType || ""))) {
-    return json({ error: "Unsupported image type." }, 415, origin);
+  if (uploads.length > MAX_UPLOADS) {
+    return json({ error: "Send at most 3 photos of the same bill." }, 400, origin);
   }
-  // base64 inflates by ~4/3; keeps someone from posting a huge payload.
-  if (imageBase64.length * 0.75 > MAX_IMAGE_BYTES) {
+  let totalBytes = 0;
+  for (const part of uploads) {
+    if (!ALLOWED_MIME.test(part.mimeType)) {
+      return json({ error: "Unsupported image type." }, 415, origin);
+    }
+    const bytes = part.imageBase64.length * 0.75;
+    if (bytes > MAX_IMAGE_BYTES) {
+      return json({ error: "Image too large — resize and retry." }, 413, origin);
+    }
+    totalBytes += bytes;
+  }
+  if (totalBytes > MAX_TOTAL_UPLOAD_BYTES) {
     return json({ error: "Image too large — resize and retry." }, 413, origin);
   }
+  const imageBase64 = uploads[0].imageBase64;
+  const mimeType = uploads[0].mimeType;
+  const hasPdf = uploads.some((part) => part.mimeType === "application/pdf");
+  const dedupe = uploads.length > 1;
 
   // Metered only once the payload is known-good, so malformed requests can't
   // burn someone's allowance, and always before the billable model call.
@@ -530,6 +575,8 @@ export async function handleParseBill(request, env) {
   let groqTried = false;
   const tryGroq = async () => {
     if (!groqEnabled || groqTried) return null;
+    // Groq vision accepts images only. PDFs stay on the Gemini chain.
+    if (hasPdf) return null;
     groqTried = true;
     if (cooling.has(groqId)) return null;
     const left = deadline - Date.now();
@@ -544,11 +591,12 @@ export async function handleParseBill(request, env) {
       prompt: PROMPT,
       imageBase64,
       mimeType,
+      images: uploads,
       timeoutMs: Math.min(attemptCap, left),
     });
 
     if (attempt.ok) {
-      const result = clean(attempt.parsed);
+      const result = clean(attempt.parsed, { dedupe });
       const res = result.items.length
         ? json(result, 200, origin)
         : json({ error: "No line items were readable in that image.", ...result }, 422, origin);
@@ -635,12 +683,12 @@ export async function handleParseBill(request, env) {
       const attempt = await callModel({
         apiKey,
         model,
-        body: requestBody(imageBase64, mimeType, !rejectsThinkingConfig.has(model)),
+        body: requestBody(uploads, !rejectsThinkingConfig.has(model)),
         timeoutMs: Math.min(attemptCap, left),
       });
 
       if (attempt.ok) {
-        const result = clean(attempt.parsed);
+        const result = clean(attempt.parsed, { dedupe });
         const res = result.items.length
           ? json(result, 200, origin)
           : json({ error: "No line items were readable in that image.", ...result }, 422, origin);
