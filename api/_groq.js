@@ -65,7 +65,7 @@ export function groqCooldownId(model) {
   return `groq:${model}`;
 }
 
-function groqBody(model, prompt, imageBase64, mimeType, schemaMode) {
+function groqBody(model, prompt, images, schemaMode) {
   const body = {
     model,
     temperature: 0,
@@ -77,10 +77,10 @@ function groqBody(model, prompt, imageBase64, mimeType, schemaMode) {
         role: "user",
         content: [
           { type: "text", text: prompt },
-          {
+          ...images.map((part) => ({
             type: "image_url",
-            image_url: { url: `data:${mimeType};base64,${imageBase64}` },
-          },
+            image_url: { url: `data:${part.mimeType};base64,${part.imageBase64}` },
+          })),
         ],
       },
     ],
@@ -107,7 +107,19 @@ function parseContent(payload) {
 }
 
 /** One Groq vision call. Never throws; failures come back as data. */
-export async function callGroq({ apiKey, model, prompt, imageBase64, mimeType, timeoutMs }) {
+export async function callGroq({
+  apiKey,
+  model,
+  prompt,
+  imageBase64,
+  mimeType,
+  images,
+  timeoutMs,
+}) {
+  const uploads =
+    Array.isArray(images) && images.length
+      ? images
+      : [{ imageBase64, mimeType }];
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
 
@@ -119,7 +131,7 @@ export async function callGroq({ apiKey, model, prompt, imageBase64, mimeType, t
         "content-type": "application/json",
         authorization: `Bearer ${apiKey}`,
       },
-      body: groqBody(model, prompt, imageBase64, mimeType, schemaMode),
+      body: groqBody(model, prompt, uploads, schemaMode),
     });
     const payload = await res.json().catch(() => null);
     return { res, payload };

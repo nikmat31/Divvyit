@@ -32,11 +32,18 @@ const MAX_JSON_BODY_BYTES = 3_600_000;
  *             restaurant: string, date: string, currencySymbol: string,
  *             confidence: string }}
  */
-export async function parseBillWithAI(file, { onStatus } = {}) {
-  onStatus?.("Preparing image…");
-  const { base64, mimeType } = await prepareForUpload(file);
+export async function parseBillWithAI(fileOrFiles, { onStatus } = {}) {
+  const files = (Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles]).slice(0, 3);
+  onStatus?.(files.length > 1 ? "Preparing photos…" : "Preparing image…");
+  const images = [];
+  for (const file of files) {
+    const prepared = await prepareForUpload(file);
+    images.push({ imageBase64: prepared.base64, mimeType: prepared.mimeType });
+  }
 
-  const payload = JSON.stringify({ imageBase64: base64, mimeType });
+  const payload = JSON.stringify(
+    images.length === 1 ? images[0] : { images },
+  );
   if (payload.length > MAX_JSON_BODY_BYTES) {
     throw new AIError("That photo is too large to scan.", {
       status: 413,

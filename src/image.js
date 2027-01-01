@@ -14,6 +14,35 @@ function looksLikeHeic(file) {
 
 /* ---------------- decoding ---------------- */
 
+let heicLoader = null;
+function loadHeicDecoder() {
+  if (globalThis.HeicConverter?.convertHeic) return Promise.resolve(globalThis.HeicConverter);
+  if (heicLoader) return heicLoader;
+  heicLoader = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "/src/vendor/heic/heic-converter.iife.js";
+    script.onload = () => {
+      if (globalThis.HeicConverter?.convertHeic) resolve(globalThis.HeicConverter);
+      else reject(new Error("heic-decoder-missing"));
+    };
+    script.onerror = () => reject(new Error("heic-decoder-failed"));
+    document.head.appendChild(script);
+  });
+  return heicLoader;
+}
+
+async function decodeHeicFile(file) {
+  const converter = await loadHeicDecoder();
+  const blob = await converter.convertHeic(file, {
+    to: "jpeg",
+    quality: 0.9,
+    decoder: new converter.LibheifDecoder({
+      locateFile: () => "/src/vendor/heic/heic-decoder.wasm",
+    }),
+  });
+  return loadDrawable(blob);
+}
+
 async function loadDrawable(file) {
   // 1) createImageBitmap — fastest, and honours EXIF rotation.
   try {
@@ -48,6 +77,13 @@ async function loadDrawable(file) {
     };
   } catch (e) {
     URL.revokeObjectURL(url);
+    if (looksLikeHeic(file)) {
+      try {
+        return await decodeHeicFile(file);
+      } catch {
+        throw e;
+      }
+    }
     throw e;
   }
 }
@@ -311,7 +347,19 @@ function autoCrop(canvas) {
 export async function prepareForUpload(file, opts = {}) {
   const { targetShort = 1200, maxLong = 2800, maxPixels = 4_000_000 } = opts;
 
-  if (isPdf(file)) throw friendlyDecodeError(file);
+  if (isPdf(file)) {
+    const maxPdfBytes = Math.floor(2.5 * 1024 * 1024);
+    if (file.size > maxPdfBytes) {
+      throw new Error("That photo is too large to scan. Add the dishes manually instead.");
+    }
+    const base64 = await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(String(fr.result).split(",")[1] || "");
+      fr.onerror = () => rej(new Error("read-failed"));
+      fr.readAsDataURL(file);
+    });
+    return { base64, mimeType: "application/pdf", width: 0, height: 0 };
+  }
   let drawable;
   try {
     drawable = await loadDrawable(file);
